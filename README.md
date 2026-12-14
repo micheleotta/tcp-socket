@@ -2,6 +2,14 @@
 
 Servidor TCP multithread, que atende múltiplos clientes simultaneamente e oferece transferência de arquivos com verificação de integridade (SHA) e um serviço de chat, orientado a conexão TCP
 
+### Fluxo
+1. Inicialização do **servidor**
+2. Inicialização do(s) **cliente(s)**
+3. **Cliente** envia uma requisição de arquivo ao **servidor**
+4. **Servidor** verifica se o arquivo existe (em `/arquivos`) → se sim, envia chunks do arquivo
+5. **Cliente** aguarda o recebimento de todos os chunks do arquivo, realizando a verificação de integridade por SHA
+6. **Cliente** salva e monta o arquivo localmente (`/recebidos`)
+
 ## Servidor multithread (`servidor.py`)
 * **Gerenciamento de Conexões:** Aceita conexões e, para cada cliente (`accept`), cria uma **thread dedicada**
 * **Funcionalidades da Thread:**
