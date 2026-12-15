@@ -19,4 +19,4 @@ Servidor Web (HTTP) simplificado sobre TCP, interpretando requisições HTTP de 
 
 ## Como rodar:
 * `python servidor.py`
-* acessar no navegador: `http://localhost:11000/`
+* acessar no navegador: `http://localhost:11000/arquivo`
