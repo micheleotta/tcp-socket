@@ -1,112 +1,141 @@
 from socket import *
-import os
-import hashlib
 import threading
 from pathlib import Path
+from datetime import datetime
 
 ip = "127.0.0.1"
 porta = 11000
 
 BUFFER_SIZE = 4096
-CLIENTES = []
 ROOT_DIR = Path("arquivos").resolve()
 
 
-def checksum(data):
-    return hashlib.sha256(data).hexdigest()
+def obter_data_http():
+    return datetime.utcnow().strftime(
+        "%a, %d %b %Y %H:%M:%S GMT"
+    )
 
 
-def calcular_sha256(arquivo):
-    sha = hashlib.sha256()
-
-    with open(arquivo, "rb") as f:
-        while True:
-            chunk = f.read(BUFFER_SIZE)
-
-            if not chunk:
-                break
-            sha.update(chunk)
-    return sha.hexdigest()
-
-
-def verificar_arq(user_input):
+def verificar_caminho(caminho):
     try:
-        requested_path = (ROOT_DIR / user_input).resolve()
+        arquivo = (ROOT_DIR / caminho).resolve()
 
-        if not str(requested_path).startswith(str(ROOT_DIR)):
+        if not str(arquivo).startswith(str(ROOT_DIR)):
             return None
-        return requested_path
+        return arquivo
     except:
         return None
 
 
-def separar_arq(arquivo):
+def content_type(arquivo):
+    ext = arquivo.suffix.lower()
+    match ext:
+        case ".html":
+            return "text/html; charset=utf-8"
+        case ".jpg" | ".jpeg":
+            return "image/jpeg"
+        case ".png":
+            return "image/png"
+        case ".gif":
+            return "image/gif"
+        case ".pdf":
+            return "application/pdf"
+        case _:
+            return "text/plain"
+
+
+def enviar_resposta_erro(clientSocket, codigo, status):
+    arquivo = ROOT_DIR / f"{codigo}.html"
+
     with open(arquivo, "rb") as f:
-        while True:
-            chunk = f.read(BUFFER_SIZE)
-            if not chunk:
-                break
-            yield chunk
+        conteudo = f.read()
+
+    enviar_resposta(
+        clientSocket,
+        status,
+        "text/html; charset=utf-8",
+        conteudo
+    )
+
+
+def enviar_resposta(clientSocket, status, tipo, conteudo):
+    header = (
+        f"HTTP/1.1 {status}\r\n"
+        f"Date: {obter_data_http()}\r\n"
+        f"Server: ServidorSocket/1.0\r\n"
+        f"Content-Type: {tipo}\r\n"
+        f"Content-Length: {len(conteudo)}\r\n"
+        f"Connection: keep-alive\r\n"
+        f"\r\n"
+    )
+    
+    clientSocket.sendall(header.encode())
+    clientSocket.sendall(conteudo)
 
 
 def conexao_cliente(clientSocket, addr):
 
     cid = f"{addr[0]}:{addr[1]}"
-    CLIENTES.append({
-        "socket": clientSocket,
-        "addr": addr
-    })
     print(f"[{cid}] -> NOVA CONEXÃO")
 
     while True:
         try:
-            data = clientSocket.recv(BUFFER_SIZE).decode().strip()
+            data = b""
+            while b"\r\n\r\n" not in data:
+                parte = clientSocket.recv(BUFFER_SIZE)
+                if not parte:
+                    clientSocket.close()
+                    print(f"[{cid}] -> CONEXÃO ENCERRADA")
+                    return
+                data += parte
 
             if not data:
                 break
-
-            if data.startswith("GET /"):
-                caminho = data.split(" ", 1)[1].lstrip("/")
-                arquivo = verificar_arq(caminho)
-                if not arquivo:
-                    clientSocket.sendall(b"ERRO_DIR\n")
-                    continue
-
-                if not arquivo.exists():
-                    clientSocket.sendall(b"ERRO_ARQ\n")
-                    continue
-
-                tamanho = arquivo.stat().st_size
-                sha = calcular_sha256(arquivo)
-                print(f"[{cid}] Enviando {arquivo.name}")
-                cabecalho = (f"META|{arquivo.name}|{tamanho}|{sha}\n")
-                clientSocket.sendall(cabecalho.encode())
+            
+            data = data.decode(errors="ignore")
+            req = data.split("\r\n")[0]
                 
-                segmentos = list(separar_arq(arquivo))
-                for seq, chunk in enumerate(segmentos):
-                    chk = checksum(chunk)
-                    header = f"FILE|{seq}|{chk}|{len(chunk)}\n".encode()
-                    clientSocket.sendall(header)
-                    clientSocket.sendall(chunk)
-                    print(f"[{cid}] Enviado {seq}")
-                clientSocket.sendall(b"FIM\n")
-                print(f"[{cid}] Arquivo enviado!")
-
-            elif data.startswith("CHAT|"):
-                mensagem = data.split("|", 1)[1]
-                print(f"[{cid}] CHAT: {mensagem}")
-
-            elif data == "SAIR":
+            print(f"[{cid}] {req}")
+            
+            partes = req.split()
+            if len(partes) < 3:
                 break
+                
+            method = partes[0]
+            caminho = partes[1]
+
+            if method == "GET":
+                if caminho == "/":
+                    caminho = "/index.html"
+                caminho = caminho.lstrip("/")
+                
+                arquivo = verificar_caminho(caminho)
+                if not arquivo:
+                    enviar_resposta_erro(clientSocket, 403, "403 Forbidden")
+                    continue
+                if not arquivo.exists():
+                    enviar_resposta_erro(clientSocket, 404, "404 Not Found")
+                    continue
+                
+                with open(arquivo, "rb") as f:
+                    conteudo = f.read()
+                    
+                tipo = content_type(arquivo)
+                enviar_resposta(clientSocket, "200 OK", tipo, conteudo)
+                
+                print(f"[{cid}] Enviado {arquivo.name}")
+                
+                if "connection: close" in data.lower():
+                    break
+            
+            else:
+                enviar_resposta_erro(clientSocket, 405, "405 Method Not Allowed")
+                continue
 
         except Exception as e:
             print(f"[{cid}] ERRO {e}")
             break
 
-    CLIENTES[:] = [
-        c for c in CLIENTES
-        if c["socket"] != clientSocket
-    ]
     clientSocket.close()
     print(f"[{cid}] -> CONEXÃO ENCERRADA")
 
@@ -117,32 +146,8 @@ def clientes():
         clientThread = threading.Thread(target=conexao_cliente, args=(clientSocket, addr))
         clientThread.start()
 
-def broadcast():
-    while True:
-        mensagem = input()
-        if mensagem:
-            if mensagem == "SAIR":
-                print("\nEncerrando servidor...")
-                for cliente in CLIENTES:
-                    try:
-                        cliente["socket"].close()
-                    except:
-                        pass
-                serverSocket.close()
-                os._exit(0)
-            else:
-                for cliente in CLIENTES:
-                    try:
-                        clientSocket = cliente["socket"]
-                        clientSocket.sendall(f"CHAT|{mensagem}\n".encode())
-                    except:
-                        pass
-
 serverSocket = socket(AF_INET, SOCK_STREAM)
 serverSocket.bind((ip, porta))
-serverSocket.listen(5)
-print(f"Servidor TCP @{ip}:{porta} aguardando conexões...")
-print('Digite mensagens para broadcast: ')
-
-threading.Thread(target=broadcast, daemon=True).start()
+serverSocket.listen(10)
+print(f"Servidor HTTP iniciado em http://{ip}:{porta}")
 clientes()
